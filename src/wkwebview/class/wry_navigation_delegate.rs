@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 
 use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject, MainThreadOnly};
-use objc2_foundation::{MainThreadMarker, NSObjectProtocol};
+use objc2_foundation::{MainThreadMarker, NSError, NSObjectProtocol};
 use objc2_web_kit::{
   WKDownload, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate,
   WKNavigationResponse, WKNavigationResponsePolicy,
@@ -21,8 +21,8 @@ use crate::{
   wkwebview::{
     download::{navigation_download_action, navigation_download_response},
     navigation::{
-      did_commit_navigation, did_finish_navigation, navigation_policy, navigation_policy_response,
-      web_content_process_did_terminate,
+      did_commit_navigation, did_fail_navigation, did_finish_navigation, navigation_policy,
+      navigation_policy_response, web_content_process_did_terminate,
     },
   },
   PageLoadEvent, WryWebView,
@@ -78,6 +78,21 @@ define_class!(
       did_commit_navigation(self, webview, navigation);
     }
 
+    #[unsafe(method(webView:didFailNavigation:withError:))]
+    fn did_fail_navigation(&self, webview: &WKWebView, navigation: &WKNavigation, error: &NSError) {
+      did_fail_navigation(self, webview, navigation, error);
+    }
+
+    #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+    fn did_fail_provisional_navigation(
+      &self,
+      webview: &WKWebView,
+      navigation: &WKNavigation,
+      error: &NSError,
+    ) {
+      did_fail_navigation(self, webview, navigation, error);
+    }
+
     #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
     fn navigation_download_action(
       &self,
@@ -125,7 +140,11 @@ impl WryNavigationDelegate {
 
     let on_page_load_handler = if let Some(handler) = on_page_load_handler {
       let custom_handler = Box::new(move |event| {
-        handler(event, url_from_webview(&webview).unwrap_or_default());
+        let url = match &event {
+          PageLoadEvent::Failed(error) if !error.url.is_empty() => error.url.clone(),
+          _ => url_from_webview(&webview).unwrap_or_default(),
+        };
+        handler(event, url);
       }) as Box<dyn Fn(PageLoadEvent)>;
       Some(custom_handler)
     } else {
