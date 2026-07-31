@@ -1,5 +1,5 @@
 use objc2::DeclaredClass;
-use objc2_foundation::{NSObjectProtocol, NSString};
+use objc2_foundation::{NSError, NSObjectProtocol, NSString, NSURLErrorFailingURLErrorKey, NSURL};
 use objc2_web_kit::{
   WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationResponse,
   WKNavigationResponsePolicy,
@@ -10,7 +10,7 @@ use crate::wkwebview::ios::WKWebView::WKWebView;
 #[cfg(target_os = "macos")]
 use objc2_web_kit::WKWebView;
 
-use crate::PageLoadEvent;
+use crate::{PageLoadError, PageLoadEvent};
 
 use super::class::wry_navigation_delegate::WryNavigationDelegate;
 
@@ -57,6 +57,30 @@ pub(crate) fn did_finish_navigation(
 ) {
   if let Some(on_page_load) = &this.ivars().on_page_load_handler {
     on_page_load(PageLoadEvent::Finished);
+  }
+}
+
+pub(crate) fn did_fail_navigation(
+  this: &WryNavigationDelegate,
+  webview: &WKWebView,
+  _navigation: &WKNavigation,
+  error: &NSError,
+) {
+  if let Some(on_page_load) = &this.ivars().on_page_load_handler {
+    let failing_url_key = unsafe { NSURLErrorFailingURLErrorKey };
+    let url = error
+      .userInfo()
+      .objectForKey(failing_url_key)
+      .and_then(|url| url.downcast::<NSURL>().ok())
+      .and_then(|url| url.absoluteString())
+      .map(|url| url.to_string())
+      .unwrap_or_else(|| super::url_from_webview(webview).unwrap_or_default());
+    on_page_load(PageLoadEvent::Failed(PageLoadError {
+      code: error.code() as i64,
+      domain: error.domain().to_string(),
+      description: error.localizedDescription().to_string(),
+      url,
+    }));
   }
 }
 

@@ -2585,12 +2585,22 @@ pub enum Theme {
 /// Each value can be 0..255 inclusive.
 pub type RGBA = (u8, u8, u8, u8);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageLoadError {
+  pub code: i64,
+  pub domain: String,
+  pub description: String,
+  pub url: String,
+}
+
 /// Type of of page loading event
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageLoadEvent {
   /// Indicates that the content of the page has started loading
   Started,
   /// Indicates that the page content has finished loading
   Finished,
+  Failed(PageLoadError),
 }
 
 /// Background throttling policy
