@@ -83,6 +83,8 @@ pub struct WryWebViewUIDelegateIvars {
   #[cfg(target_os = "macos")]
   new_windows: Rc<RefCell<Vec<NewWindow>>>,
   permission_handler: Option<Box<dyn Fn(PermissionKind) -> PermissionResponse + Send + Sync>>,
+  #[cfg(target_os = "macos")]
+  document_close_handler: Option<Box<dyn Fn()>>,
 }
 
 define_class!(
@@ -289,6 +291,14 @@ define_class!(
         None
       }
     }
+
+    #[cfg(target_os = "macos")]
+    #[unsafe(method(webViewDidClose:))]
+    fn web_view_did_close(&self, _webview: &WryWebView) {
+      if let Some(handler) = &self.ivars().document_close_handler {
+        handler();
+      }
+    }
   }
 );
 
@@ -297,9 +307,12 @@ impl WryWebViewUIDelegate {
     mtm: MainThreadMarker,
     new_window_req_handler: Option<Box<dyn Fn(String, NewWindowFeatures) -> NewWindowResponse>>,
     permission_handler: Option<Box<dyn Fn(PermissionKind) -> PermissionResponse + Send + Sync>>,
+    document_close_handler: Option<Box<dyn Fn()>>,
   ) -> Retained<Self> {
     #[cfg(target_os = "ios")]
     let _new_window_req_handler = new_window_req_handler;
+    #[cfg(target_os = "ios")]
+    let _document_close_handler = document_close_handler;
 
     let delegate = mtm
       .alloc::<WryWebViewUIDelegate>()
@@ -309,6 +322,8 @@ impl WryWebViewUIDelegate {
         #[cfg(target_os = "macos")]
         new_windows: Rc::new(RefCell::new(vec![])),
         permission_handler,
+        #[cfg(target_os = "macos")]
+        document_close_handler,
       });
     unsafe { msg_send![super(delegate), init] }
   }

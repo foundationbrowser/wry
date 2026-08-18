@@ -704,6 +704,21 @@ struct WebViewAttributes<'a> {
   /// [window.open]: https://developer.mozilla.org/en-US/docs/Web/API/Window/open
   pub new_window_req_handler: Option<Box<dyn Fn(String, NewWindowFeatures) -> NewWindowResponse>>,
 
+  /// Called when the page closes itself with [window.close].
+  ///
+  /// A page may only close a window that was opened by script, so this is how a
+  /// window opened through [`WebViewAttributes::new_window_req_handler`] asks to
+  /// go away once it is done. Nothing closes on its own: the handler owns the
+  /// window and decides.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **macOS**: Supported.
+  /// - **Linux / Windows / Android / iOS**: Not supported.
+  ///
+  /// [window.close]: https://developer.mozilla.org/en-US/docs/Web/API/Window/close
+  pub document_close_handler: Option<Box<dyn Fn()>>,
+
   /// Enables clipboard access for the page rendered on **Linux** and **Windows**.
   ///
   /// macOS doesn't provide such method and is always enabled by default. But your app will still need to add menu
@@ -868,6 +883,7 @@ impl Default for WebViewAttributes<'_> {
       download_started_handler: Some(Box::new(|_, _| true)),
       download_completed_handler: None,
       new_window_req_handler: None,
+      document_close_handler: None,
       clipboard: false,
       #[cfg(debug_assertions)]
       devtools: true,
@@ -1407,6 +1423,21 @@ impl<'a> WebViewBuilder<'a> {
     callback: impl Fn(String, NewWindowFeatures) -> NewWindowResponse + 'static,
   ) -> Self {
     self.attrs.new_window_req_handler = Some(Box::new(callback));
+    self
+  }
+
+  /// Set a handler for the page closing itself with [window.close].
+  ///
+  /// See [`WebViewAttributes::document_close_handler`].
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **macOS**: Supported.
+  /// - **Linux / Windows / Android / iOS**: Not supported.
+  ///
+  /// [window.close]: https://developer.mozilla.org/en-US/docs/Web/API/Window/close
+  pub fn with_document_close_handler(mut self, callback: impl Fn() + 'static) -> Self {
+    self.attrs.document_close_handler = Some(Box::new(callback));
     self
   }
 

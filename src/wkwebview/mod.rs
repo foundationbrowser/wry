@@ -340,6 +340,17 @@ impl InnerWebView {
         .insert(webview_id.clone(), WebViewState { protocol_ptrs });
 
       // WebView and manager
+      //
+      // A configuration handed over for a window a page opened is a copy of the
+      // opener's, and the copy carries the opener's user content controller.
+      // Left shared, every initialization script and the IPC handler would land
+      // on the page that opened this one, and dropping this webview would take
+      // the opener's IPC handler away with it. The opened webview gets a
+      // controller of its own.
+      #[cfg(target_os = "macos")]
+      if using_existing_config {
+        config.setUserContentController(&WKUserContentController::new(mtm));
+      }
       let manager = config.userContentController();
       let webview = WryWebView::alloc(mtm).set_ivars(WryWebViewIvars {
         is_child,
@@ -653,6 +664,7 @@ impl InnerWebView {
         mtm,
         attributes.new_window_req_handler,
         attributes.permission_handler,
+        attributes.document_close_handler,
       );
       let proto_ui_delegate = ProtocolObject::from_ref(&*ui_delegate);
       webview.setUIDelegate(Some(proto_ui_delegate));
