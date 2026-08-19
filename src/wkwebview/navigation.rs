@@ -1,5 +1,5 @@
 use objc2::DeclaredClass;
-use objc2_foundation::{NSError, NSObjectProtocol, NSString, NSURLErrorFailingURLErrorKey, NSURL};
+use objc2_foundation::{NSError, NSObjectProtocol, NSString, NSURL, NSURLErrorFailingURLErrorKey};
 use objc2_web_kit::{
   WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationResponse,
   WKNavigationResponsePolicy,

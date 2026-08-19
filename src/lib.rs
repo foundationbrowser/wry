@@ -2148,6 +2148,29 @@ impl WebView {
     self.webview.eval(js, Some(callback))
   }
 
+  /// Run javascript that has to wait for something, and call back with what it
+  /// waited for.
+  ///
+  /// The code is the body of an async function rather than an expression, so it
+  /// answers with `return` and may `await` on the way there. The resolved value
+  /// is serialized into a JSON string the same way
+  /// [`Self::evaluate_script_with_callback`] serializes its result. A value
+  /// that will not serialize, a rejected promise and a thrown exception all
+  /// call back with an empty string.
+  ///
+  /// ## Platform-specific
+  ///
+  /// - **macOS / iOS**: uses `callAsyncJavaScript`, which needs macOS 11 or iOS 14.
+  /// - **Windows / Linux / Android**: unsupported.
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  pub fn evaluate_async_script_with_callback(
+    &self,
+    js: &str,
+    callback: impl Fn(String) + Send + 'static,
+  ) -> Result<()> {
+    self.webview.eval_async(js, callback)
+  }
+
   /// Launch print modal for the webview content.
   pub fn print(&self) -> Result<()> {
     self.webview.print()
