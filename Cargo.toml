@@ -116,6 +116,8 @@ objc2-web-kit = { version = "0.3.0", default-features = false, features = [
   "WKNavigation",
   "WKNavigationDelegate",
   "WKUserContentController",
+  # For callAsyncJavaScript, which names the world it runs its function body in.
+  "WKContentWorld",
   "WKURLSchemeHandler",
   "WKPreferences",
   "WKURLSchemeTask",

@@ -69,8 +69,9 @@ use crate::wkwebview::util::operating_system_version;
 use objc2_web_kit::WKWebView;
 
 use objc2_web_kit::{
-  WKAudiovisualMediaTypes, WKInactiveSchedulingPolicy, WKURLSchemeHandler, WKUserContentController,
-  WKUserScript, WKUserScriptInjectionTime, WKWebViewConfiguration, WKWebsiteDataStore,
+  WKAudiovisualMediaTypes, WKContentWorld, WKInactiveSchedulingPolicy, WKURLSchemeHandler,
+  WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebViewConfiguration,
+  WKWebsiteDataStore,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -746,23 +747,7 @@ r#"Object.defineProperty(window, 'ipc', {
             #[cfg(feature = "tracing")]
             span.lock().unwrap().take();
 
-            let mut result = String::new();
-
-            if !val.is_null() {
-              let json_ns_data = NSJSONSerialization::dataWithJSONObject_options_error(
-                &*val,
-                objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
-              )
-              .unwrap();
-              let json_string = NSString::alloc();
-              let json_string =
-                NSString::initWithData_encoding(json_string, &json_ns_data, NSUTF8StringEncoding)
-                  .unwrap();
-
-              result = json_string.to_string();
-            }
-
-            callback(result);
+            callback(json_result(val));
           });
 
           self
@@ -783,6 +768,48 @@ r#"Object.defineProperty(window, 'ipc', {
             .evaluateJavaScript_completionHandler(&NSString::from_str(js), handler.as_deref());
         }
       }
+    }
+
+    Ok(())
+  }
+
+  /// Evaluate an async function body and wait for what it resolves to.
+  ///
+  /// `evaluateJavaScript` hands back whatever the script evaluates to, and a
+  /// promise is not something it can serialize, so a script that has to wait
+  /// for anything has no way to say what it waited for. `callAsyncJavaScript`
+  /// takes the script as the body of an async function and calls back with the
+  /// resolved value instead.
+  pub fn eval_async(&self, js: &str, callback: impl Fn(String) + Send + 'static) -> Result<()> {
+    // A webview that is not ready yet queues scripts with no way to answer
+    // for them. The caller is told so now rather than waiting for a callback
+    // that is never coming.
+    if let Some(scripts) = &mut *self.pending_scripts.lock().unwrap() {
+      scripts.push(js.into());
+      callback(String::new());
+      return Ok(());
+    }
+    // Safety: objc runtime calls are unsafe
+    unsafe {
+      #[cfg(feature = "tracing")]
+      let span = Mutex::new(Some(tracing::debug_span!("wry::eval_async").entered()));
+
+      let handler = block2::RcBlock::new(move |val: *mut AnyObject, _err: *mut NSError| {
+        #[cfg(feature = "tracing")]
+        span.lock().unwrap().take();
+
+        callback(json_result(val));
+      });
+
+      self
+        .webview
+        .callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+          &NSString::from_str(js),
+          None,
+          None,
+          &WKContentWorld::pageWorld(self.mtm),
+          Some(&handler),
+        );
     }
 
     Ok(())
@@ -1357,6 +1384,24 @@ r#"Object.defineProperty(window, 'ipc', {
       WKWebsiteDataStore::removeDataStoreForIdentifier_completionHandler(&identifier, &block, mtm);
     }
   }
+}
+
+/// What a script handed back, as the JSON string both eval callbacks answer
+/// with. A value that will not serialize is no result at all, which is what a
+/// script that failed already looks like.
+unsafe fn json_result(val: *mut AnyObject) -> String {
+  if val.is_null() {
+    return String::new();
+  }
+  let Ok(data) = NSJSONSerialization::dataWithJSONObject_options_error(
+    &*val,
+    objc2_foundation::NSJSONWritingOptions::FragmentsAllowed,
+  ) else {
+    return String::new();
+  };
+  NSString::initWithData_encoding(NSString::alloc(), &data, NSUTF8StringEncoding)
+    .map(|json| json.to_string())
+    .unwrap_or_default()
 }
 
 pub fn url_from_webview(webview: &WKWebView) -> Result<String> {
