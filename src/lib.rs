@@ -672,28 +672,26 @@ struct WebViewAttributes<'a> {
 
   /// A download started handler to manage incoming downloads.
   ///
-  /// The closure takes two parameters, the first is a `String` representing the url being downloaded from and the
-  /// second is a mutable `PathBuf` reference that (possibly) represents where the file will be downloaded to. The latter
-  /// parameter can be used to set the download location by assigning a new path to it, the assigned path _must_ be
-  /// absolute. The closure returns a `bool` to allow or deny the download.
+  /// The closure takes the [`DownloadStarted`] description of what is being offered and a mutable `PathBuf` reference
+  /// that (possibly) represents where the file will be downloaded to. The latter parameter can be used to set the
+  /// download location by assigning a new path to it, the assigned path _must_ be absolute. The closure returns a
+  /// `bool` to allow or deny the download.
   ///
   /// [`Self::default()`] sets a handler allowing all downloads to match browser behavior.
-  pub download_started_handler: Option<Box<dyn FnMut(String, &mut PathBuf) -> bool + 'static>>,
+  pub download_started_handler:
+    Option<Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool + 'static>>,
 
   /// A download completion handler to manage downloads that have finished.
   ///
   /// The closure is fired when the download completes, whether it was successful or not.
-  /// The closure takes a `String` representing the URL of the original download request, an `Option<PathBuf>`
-  /// potentially representing the filesystem path the file was downloaded to, and a `bool` indicating if the download
-  /// succeeded. A value of `None` being passed instead of a `PathBuf` does not necessarily indicate that the download
-  /// did not succeed, and may instead indicate some other failure, always check the third parameter if you need to
-  /// know if the download succeeded.
+  /// The closure takes the id the download was started under, a `String` representing the URL of the original download
+  /// request, an `Option<PathBuf>` potentially representing the filesystem path the file was downloaded to, and a
+  /// `bool` indicating if the download succeeded. A value of `None` being passed instead of a `PathBuf` does not
+  /// necessarily indicate that the download did not succeed, and may instead indicate some other failure, always check
+  /// the last parameter if you need to know if the download succeeded.
   ///
-  /// ## Platform-specific:
-  ///
-  /// - **macOS**: The second parameter indicating the path the file was saved to, is always empty,
-  ///   due to API limitations.
-  pub download_completed_handler: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
+  /// A download stopped by [`cancel_download`] is not reported here: the caller already knows.
+  pub download_completed_handler: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
 
   /// A new window request handler to decide if incoming url is allowed to be opened.
   ///
@@ -1367,15 +1365,15 @@ impl<'a> WebViewBuilder<'a> {
 
   /// Set a download started handler to manage incoming downloads.
   ///
-  /// The closure takes two parameters, the first is a `String` representing the url being downloaded from and the
-  /// second is a mutable `PathBuf` reference that (possibly) represents where the file will be downloaded to. The latter
-  /// parameter can be used to set the download location by assigning a new path to it, the assigned path _must_ be
-  /// absolute. The closure returns a `bool` to allow or deny the download.
+  /// The closure takes the [`DownloadStarted`] description of what is being offered and a mutable `PathBuf` reference
+  /// that (possibly) represents where the file will be downloaded to. The latter parameter can be used to set the
+  /// download location by assigning a new path to it, the assigned path _must_ be absolute. The closure returns a
+  /// `bool` to allow or deny the download.
   ///
   /// By default a handler that allows all downloads is set to match browser behavior.
   pub fn with_download_started_handler(
     mut self,
-    download_started_handler: impl FnMut(String, &mut PathBuf) -> bool + 'static,
+    download_started_handler: impl FnMut(DownloadStarted, &mut PathBuf) -> bool + 'static,
   ) -> Self {
     self.attrs.download_started_handler = Some(Box::new(download_started_handler));
     self
@@ -1384,19 +1382,14 @@ impl<'a> WebViewBuilder<'a> {
   /// Sets a download completion handler to manage downloads that have finished.
   ///
   /// The closure is fired when the download completes, whether it was successful or not.
-  /// The closure takes a `String` representing the URL of the original download request, an `Option<PathBuf>`
-  /// potentially representing the filesystem path the file was downloaded to, and a `bool` indicating if the download
-  /// succeeded. A value of `None` being passed instead of a `PathBuf` does not necessarily indicate that the download
-  /// did not succeed, and may instead indicate some other failure, always check the third parameter if you need to
-  /// know if the download succeeded.
-  ///
-  /// ## Platform-specific:
-  ///
-  /// - **macOS**: The second parameter indicating the path the file was saved to, is always empty,
-  ///   due to API limitations.
+  /// The closure takes the id the download was started under, a `String` representing the URL of the original download
+  /// request, an `Option<PathBuf>` potentially representing the filesystem path the file was downloaded to, and a
+  /// `bool` indicating if the download succeeded. A value of `None` being passed instead of a `PathBuf` does not
+  /// necessarily indicate that the download did not succeed, and may instead indicate some other failure, always check
+  /// the last parameter if you need to know if the download succeeded.
   pub fn with_download_completed_handler(
     mut self,
-    download_completed_handler: impl Fn(String, Option<PathBuf>, bool) + 'static,
+    download_completed_handler: impl Fn(u64, String, Option<PathBuf>, bool) + 'static,
   ) -> Self {
     self.attrs.download_completed_handler = Some(Rc::new(download_completed_handler));
     self
@@ -2645,6 +2638,71 @@ pub struct PageLoadError {
   pub domain: String,
   pub description: String,
   pub url: String,
+}
+
+/// What is known about a download at the moment the platform asks where to put it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadStarted {
+  /// Names this download until it ends. [`download_progress`] and [`cancel_download`] take it.
+  pub id: u64,
+  /// The url the bytes are coming from.
+  pub url: String,
+  /// The name the response asked to be saved under, before any of it is trusted.
+  pub suggested_filename: String,
+  /// The content type the response carried, when it carried one.
+  pub mime_type: Option<String>,
+  /// The size the response said it would be, when it said.
+  pub expected_size: Option<u64>,
+  /// Whether a gesture on the page started this, rather than the page itself.
+  ///
+  /// ## Platform-specific:
+  ///
+  /// - **Linux / Windows**: Always `true`.
+  pub user_initiated: bool,
+}
+
+static NEXT_DOWNLOAD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Names one more download. Ids are never reused, so a stale one finds nothing rather than
+/// something else.
+pub(crate) fn next_download_id() -> u64 {
+  NEXT_DOWNLOAD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How much of a live download has been written, and how much is expected.
+///
+/// `None` once the download has ended, when the id was never one, or when this is called from
+/// anywhere but the thread the webview runs on.
+///
+/// ## Platform-specific:
+///
+/// - **Linux / Windows**: Always `None`.
+pub fn download_progress(id: u64) -> Option<(u64, Option<u64>)> {
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  return wkwebview::download::progress(id);
+  #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+  {
+    let _ = id;
+    None
+  }
+}
+
+/// Stops a live download, and reports whether there was one to stop.
+///
+/// The partial file is discarded. The completion handler is not called for it: whoever asked for
+/// this already knows.
+///
+/// ## Platform-specific:
+///
+/// - **Linux / Windows**: Always `false`.
+pub fn cancel_download(id: u64) -> bool {
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  return wkwebview::download::cancel(id);
+  #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+  {
+    let _ = id;
+    false
+  }
 }
 
 /// Type of of page loading event

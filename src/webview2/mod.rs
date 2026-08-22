@@ -882,6 +882,7 @@ impl InnerWebView {
               return Ok(());
             };
 
+            let id = crate::next_download_id();
             let uri = {
               let mut uri = PWSTR::null();
               args.DownloadOperation()?.Uri(&mut uri)?;
@@ -917,7 +918,7 @@ impl InnerWebView {
                       None
                     };
 
-                    download_completed_handler(uri, path, success);
+                    download_completed_handler(id, uri, path, success);
                   }
 
                   Ok(())
@@ -934,7 +935,19 @@ impl InnerWebView {
                 PathBuf::from(&path)
               };
 
-              if download_started_handler(uri, &mut path) {
+              let started = crate::DownloadStarted {
+                id,
+                url: uri,
+                suggested_filename: path
+                  .file_name()
+                  .map(|name| name.to_string_lossy().into_owned())
+                  .unwrap_or_default(),
+                mime_type: None,
+                expected_size: None,
+                user_initiated: true,
+              };
+
+              if download_started_handler(started, &mut path) {
                 let simplified = dunce::simplified(&path);
                 let path = HSTRING::from(simplified);
                 args.SetResultFilePath(&path)?;

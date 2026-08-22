@@ -141,6 +141,9 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSURLRequest",
   "NSURL",
   "NSURLError",
+  # For the Content-Disposition a response carried, and for how far a download has got.
+  "NSURLResponse",
+  "NSProgress",
   "NSString",
   "NSKeyValueCoding",
   "NSStream",

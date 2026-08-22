@@ -1,5 +1,7 @@
 use objc2::DeclaredClass;
-use objc2_foundation::{NSError, NSObjectProtocol, NSString, NSURL, NSURLErrorFailingURLErrorKey};
+use objc2_foundation::{
+  NSError, NSHTTPURLResponse, NSObjectProtocol, NSString, NSURL, NSURLErrorFailingURLErrorKey,
+};
 use objc2_web_kit::{
   WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationResponse,
   WKNavigationResponsePolicy,
@@ -120,6 +122,25 @@ pub(crate) fn navigation_policy(
   }
 }
 
+/// Whether the response asked to be kept rather than shown.
+///
+/// `canShowMIMEType` answers what WebKit is able to display, not what the server wanted, and a
+/// `text/plain` attachment is displayable and still not for displaying. Nothing reads the header
+/// on this path unless it is read here.
+fn is_attachment(response: &WKNavigationResponse) -> bool {
+  let Ok(http) = unsafe { response.response() }.downcast::<NSHTTPURLResponse>() else {
+    return false;
+  };
+  let field = NSString::from_str("Content-Disposition");
+  http.valueForHTTPHeaderField(&field).is_some_and(|value| {
+    value
+      .to_string()
+      .trim_start()
+      .to_ascii_lowercase()
+      .starts_with("attachment")
+  })
+}
+
 // Navigation handler
 pub(crate) fn navigation_policy_response(
   this: &WryNavigationDelegate,
@@ -130,7 +151,7 @@ pub(crate) fn navigation_policy_response(
   unsafe {
     let can_show_mime_type = response.canShowMIMEType();
 
-    if !can_show_mime_type {
+    if !can_show_mime_type || is_attachment(response) {
       let has_download_handler = this.ivars().has_download_handler;
       if has_download_handler {
         (*handler).call((WKNavigationResponsePolicy::Download,));
