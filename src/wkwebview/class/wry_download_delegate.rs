@@ -4,20 +4,35 @@
 
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 
-use objc2::{define_class, msg_send, rc::Retained, runtime::NSObject, MainThreadOnly};
+use objc2::{
+  define_class, msg_send,
+  rc::{Retained, Weak},
+  runtime::NSObject,
+  MainThreadOnly,
+};
 use objc2_foundation::{
   MainThreadMarker, NSData, NSError, NSObjectProtocol, NSString, NSURLResponse, NSURL,
 };
 use objc2_web_kit::{WKDownload, WKDownloadDelegate};
 
 use crate::{
-  wkwebview::download::{download_did_fail, download_did_finish, download_policy},
+  wkwebview::{
+    class::wry_web_view::WryWebView,
+    download::{download_did_fail, download_did_finish, download_policy},
+  },
   DownloadStarted,
 };
 
 pub struct WryDownloadDelegateIvars {
   pub started: Option<RefCell<Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool + 'static>>>,
   pub completed: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
+  /// The webview a resume is asked of, held weakly.
+  ///
+  /// The webview owns this delegate, so a strong reference here would be a webview that is never
+  /// let go of. A download that wants one for longer than the tab lives takes its own strong
+  /// reference when it starts, which is a cycle nothing closes only for as long as the download
+  /// is worth something.
+  pub webview: Weak<WryWebView>,
 }
 
 define_class!(
@@ -46,7 +61,12 @@ define_class!(
     }
 
     #[unsafe(method(download:didFailWithError:resumeData:))]
-    fn download_did_fail(&self, download: &WKDownload, error: &NSError, resume_data: &NSData) {
+    fn download_did_fail(
+      &self,
+      download: &WKDownload,
+      error: &NSError,
+      resume_data: Option<&NSData>,
+    ) {
       download_did_fail(self, download, error, resume_data);
     }
   }
@@ -58,6 +78,7 @@ impl WryDownloadDelegate {
       Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool + 'static>,
     >,
     download_completed_handler: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
+    webview: &Retained<WryWebView>,
     mtm: MainThreadMarker,
   ) -> Retained<Self> {
     let delegate = mtm
@@ -65,6 +86,7 @@ impl WryDownloadDelegate {
       .set_ivars(WryDownloadDelegateIvars {
         started: download_started_handler.map(|handler| RefCell::new(handler)),
         completed: download_completed_handler,
+        webview: Weak::from_retained(webview),
       });
 
     unsafe { msg_send![super(delegate), init] }

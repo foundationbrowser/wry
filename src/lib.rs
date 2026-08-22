@@ -2564,10 +2564,11 @@ pub fn download_progress(id: u64) -> Option<(u64, Option<u64>)> {
   }
 }
 
-/// Stops a live download, and reports whether there was one to stop.
+/// Stops a live or paused download, and reports whether there was one to stop.
 ///
-/// The partial file is discarded. The completion handler is not called for it: whoever asked for
-/// this already knows.
+/// This is also how a paused download is given up on: everything it was holding so it could be
+/// taken up again — a webview, most of it — is let go of here. The partial file is discarded by
+/// whoever owns it. The completion handler is not called: whoever asked for this already knows.
 ///
 /// ## Platform-specific:
 ///
@@ -2575,6 +2576,66 @@ pub fn download_progress(id: u64) -> Option<(u64, Option<u64>)> {
 pub fn cancel_download(id: u64) -> bool {
   #[cfg(any(target_os = "macos", target_os = "ios"))]
   return wkwebview::download::cancel(id);
+  #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+  {
+    let _ = id;
+    false
+  }
+}
+
+/// Stops a live download in a way that keeps what starting it again would need.
+///
+/// This is [`cancel_download`] with the answer written down: the same call to the platform, and
+/// the difference is only whether anybody kept what it handed back. The partial file is left
+/// exactly where it is, since resume data naming a file nothing wrote resumes nothing.
+///
+/// Reports whether there was a live download to pause. The completion handler is not called: the
+/// download has not ended, and nobody is owed a report of an ending that has not happened.
+///
+/// ## Platform-specific:
+///
+/// - **Linux / Windows**: Always `false`.
+pub fn pause_download(id: u64) -> bool {
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  return wkwebview::download::pause(id);
+  #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+  {
+    let _ = id;
+    false
+  }
+}
+
+/// Starts a paused or failed download again from where it stopped, under the same id.
+///
+/// What comes back is a new transfer for the same bytes, appended to the same partial file, and it
+/// reports itself as the download it is continuing rather than as a new one. Reports whether there
+/// was anything to take up.
+///
+/// ## Platform-specific:
+///
+/// - **Linux / Windows**: Always `false`.
+pub fn resume_download(id: u64) -> bool {
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  return wkwebview::download::resume(id);
+  #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+  {
+    let _ = id;
+    false
+  }
+}
+
+/// Whether a download that has stopped could be taken up from where it left off.
+///
+/// True only where the platform handed back resume data and there is still a webview to ask. A
+/// download that has ended for good, or one whose profile has gone, answers `false` — and starting
+/// over is the only thing left.
+///
+/// ## Platform-specific:
+///
+/// - **Linux / Windows**: Always `false`.
+pub fn download_resumable(id: u64) -> bool {
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  return wkwebview::download::resumable(id);
   #[cfg(not(any(target_os = "macos", target_os = "ios")))]
   {
     let _ = id;
