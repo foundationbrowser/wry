@@ -2624,6 +2624,27 @@ pub fn resume_download(id: u64) -> bool {
   }
 }
 
+/// Whether the download being offered right now could be paused and taken up again.
+///
+/// Only answerable from inside the download-started handler, which is the one moment the response
+/// is in hand — and it is the only moment worth asking, since whether to offer somebody a Pause has
+/// to be decided before they are offered one. The platform answers the same question by handing
+/// back no resume data, but only once the transfer has already been cancelled, which loses the file
+/// to find out.
+///
+/// ## Platform-specific:
+///
+/// - **Linux / Windows**: Always `false`.
+pub fn download_can_resume(id: u64) -> bool {
+  #[cfg(any(target_os = "macos", target_os = "ios"))]
+  return wkwebview::download::download_can_resume(id);
+  #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+  {
+    let _ = id;
+    false
+  }
+}
+
 /// Whether a download that has stopped could be taken up from where it left off.
 ///
 /// True only where the platform handed back resume data and there is still a webview to ask. A
