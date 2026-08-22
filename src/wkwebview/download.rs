@@ -1,4 +1,9 @@
-use std::{cell::RefCell, env::current_dir, path::PathBuf, ptr::null_mut};
+use std::{
+  cell::RefCell,
+  env::current_dir,
+  path::{Path, PathBuf},
+  ptr::{NonNull, null_mut},
+};
 
 use objc2::{DeclaredClass, Message, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{
@@ -15,17 +20,34 @@ use crate::{DownloadStarted, next_download_id};
 
 use super::class::{
   wry_download_delegate::WryDownloadDelegate, wry_navigation_delegate::WryNavigationDelegate,
+  wry_web_view::WryWebView,
 };
 
-/// A download that is still running, held so it can be measured and stopped.
+/// A download that is still worth something, held so it can be measured, stopped and taken up
+/// again.
 ///
 /// WebKit hands the delegate a `WKDownload` and nothing else to name it by, so the id minted when
 /// the destination is decided is kept beside the download itself.
+///
+/// The delegate and the webview are retained here rather than left to the tab, because
+/// `WKDownload`'s delegate is a weak reference: a tab that closes releases the only strong one, and
+/// a download whose delegate has gone is a transfer nothing is ever told the end of. Holding both
+/// for as long as the download is worth something is what lets one outlive the page that asked for
+/// it.
 struct Live {
   id: u64,
-  download: Retained<WKDownload>,
+  /// `None` while this is paused, and between a resume being asked for and WebKit handing back the
+  /// download it made.
+  download: Option<Retained<WKDownload>>,
+  delegate: Retained<WryDownloadDelegate>,
+  /// What a resume is asked of. Absent only where the tab went before the download did.
+  webview: Option<Retained<WryWebView>>,
   url: String,
   destination: PathBuf,
+  /// What WebKit handed back when this stopped, and the whole of what taking it up again needs.
+  resume: Option<Retained<NSData>>,
+  /// A resume has been asked for, and the download it produces has not arrived yet.
+  resuming: bool,
 }
 
 thread_local! {
@@ -33,10 +55,16 @@ thread_local! {
 }
 
 fn matches(live: &Live, download: &WKDownload) -> bool {
-  std::ptr::eq(Retained::as_ptr(&live.download), download)
+  live
+    .download
+    .as_ref()
+    .is_some_and(|one| std::ptr::eq(Retained::as_ptr(one), download))
 }
 
 /// Removes a download from the list and reports what it was, so an ending is reported once.
+///
+/// A paused download matches nothing: its `WKDownload` was let go when it stopped, so the ending
+/// WebKit may report for it belongs to a transfer somebody already knows about.
 fn take(download: &WKDownload) -> Option<(u64, String, PathBuf)> {
   LIVE.with_borrow_mut(|live| {
     let at = live.iter().position(|one| matches(one, download))?;
@@ -48,22 +76,133 @@ fn take(download: &WKDownload) -> Option<(u64, String, PathBuf)> {
 pub(crate) fn progress(id: u64) -> Option<(u64, Option<u64>)> {
   LIVE.with_borrow(|live| {
     let one = live.iter().find(|one| one.id == id)?;
-    let progress = one.download.progress();
-    let written = progress.completedUnitCount().max(0) as u64;
-    let total = progress.totalUnitCount();
-    Some((written, (total > 0).then_some(total as u64)))
+    let download = one.download.as_ref()?;
+    unsafe {
+      let progress = download.progress();
+      let written = progress.completedUnitCount().max(0) as u64;
+      let total = progress.totalUnitCount();
+      Some((written, (total > 0).then_some(total as u64)))
+    }
   })
 }
 
+/// Stops a download for good, and lets go of everything it was holding.
+///
+/// A paused one has no transfer left to stop, and this is still how it ends: the webview and the
+/// delegate it kept so it could be taken up again go with the row.
 pub(crate) fn cancel(id: u64) -> bool {
+  let Some(one) = remove(id) else {
+    return false;
+  };
+  // The block is what asks WebKit for resume data. Nothing is going to be taken up again, so
+  // nothing is kept.
+  if let Some(download) = one.download {
+    unsafe { download.cancel(None) };
+  }
+  true
+}
+
+fn remove(id: u64) -> Option<Live> {
   LIVE.with_borrow_mut(|live| {
-    let Some(at) = live.iter().position(|one| one.id == id) else {
-      return false;
-    };
-    let one = live.remove(at);
-    // The block is what asks WebKit for resume data; nothing here resumes, so nothing is kept.
-    unsafe { one.download.cancel(None) };
-    true
+    let at = live.iter().position(|one| one.id == id)?;
+    Some(live.remove(at))
+  })
+}
+
+/// Whether this download could be taken up from where it stopped.
+pub(crate) fn resumable(id: u64) -> bool {
+  LIVE.with_borrow(|live| {
+    live
+      .iter()
+      .any(|one| one.id == id && one.resume.is_some() && one.webview.is_some())
+  })
+}
+
+/// Stops the transfer and keeps what is needed to start it again.
+///
+/// This is `cancel` with the block filled in: the same call, and the difference is only whether
+/// anybody kept the answer. The partial file is left exactly where it is, since resume data that
+/// names a file nothing wrote is resume data for nothing.
+pub(crate) fn pause(id: u64) -> bool {
+  let download = LIVE.with_borrow_mut(|live| {
+    let one = live.iter_mut().find(|one| one.id == id)?;
+    one.resuming = false;
+    one.download.take()
+  });
+  let Some(download) = download else {
+    return false;
+  };
+  let kept = block2::RcBlock::new(move |data: *mut NSData| {
+    let data = unsafe { Retained::retain(data) };
+    LIVE.with_borrow_mut(|live| {
+      if let Some(one) = live.iter_mut().find(|one| one.id == id) {
+        one.resume = data;
+      }
+    });
+  });
+  unsafe { download.cancel(Some(&kept)) };
+  true
+}
+
+/// Starts the transfer again from where it stopped.
+///
+/// WebKit answers with a new `WKDownload` for the same bytes, and it arrives after this returns —
+/// so the row is claimed by id here and the object is put in place when it turns up.
+pub(crate) fn resume(id: u64) -> bool {
+  let asked = LIVE.with_borrow_mut(|live| {
+    let one = live.iter_mut().find(|one| one.id == id)?;
+    if one.download.is_some() || one.resuming {
+      return None;
+    }
+    let data = one.resume.take()?;
+    let webview = one.webview.clone()?;
+    one.resuming = true;
+    Some((data, webview))
+  });
+  let Some((data, webview)) = asked else {
+    return false;
+  };
+  let taken = block2::RcBlock::new(move |download: NonNull<WKDownload>| {
+    let download = unsafe { download.as_ref() };
+    claim(id, download);
+  });
+  unsafe { webview.resumeDownloadFromResumeData_completionHandler(&data, &taken) };
+  true
+}
+
+/// Puts a resumed download back on the row it belongs to, and gives it the delegate that has been
+/// waiting for it.
+fn claim(id: u64, download: &WKDownload) {
+  let delegate = LIVE.with_borrow_mut(|live| {
+    let one = live.iter_mut().find(|one| one.id == id)?;
+    one.resuming = false;
+    if one.download.is_some() {
+      // The destination was decided first and has already claimed it.
+      return None;
+    }
+    one.download = Some(download.retain());
+    Some(one.delegate.clone())
+  });
+  let Some(delegate) = delegate else {
+    return;
+  };
+  unsafe { download.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
+}
+
+/// The row a download belongs to when it is one WebKit has just resumed, rather than one being
+/// offered for the first time.
+///
+/// Whether the destination is decided again on a resume is WebKit's business and has changed
+/// before. Answering with the path the partial file is already under costs nothing if it is never
+/// asked, and is the only right answer if it is.
+fn claim_resumed(download: &WKDownload) -> Option<PathBuf> {
+  LIVE.with_borrow_mut(|live| {
+    let one = live
+      .iter_mut()
+      .find(|one| matches(one, download) || (one.resuming && one.download.is_none()))?;
+    one.resuming = false;
+    one.download = Some(download.retain());
+    Some(one.destination.clone())
   })
 }
 
@@ -126,6 +265,12 @@ fn user_initiated(download: &WKDownload) -> bool {
   }
 }
 
+fn answer(completion_handler: &block2::Block<dyn Fn(*const NSURL)>, path: &Path) {
+  let path = NSString::from_str(&path.display().to_string());
+  let ns_url = unsafe { NSURL::fileURLWithPath_isDirectory(&path, false) };
+  (*completion_handler).call((Retained::as_ptr(&ns_url),));
+}
+
 pub(crate) fn download_policy(
   this: &WryDownloadDelegate,
   download: &WKDownload,
@@ -133,61 +278,71 @@ pub(crate) fn download_policy(
   suggested_filename: &NSString,
   completion_handler: &block2::Block<dyn Fn(*const NSURL)>,
 ) {
-  let url = download_url(download, response);
-  let suggested_filename = suggested_filename.to_string();
-  let mut download_destination =
-    dirs::download_dir().unwrap_or_else(|| current_dir().unwrap_or_default());
-
-  download_destination.push(&suggested_filename);
-
-  let (stem, ext) = suggested_filename
-    .split_once('.')
-    .map(|(base, ext)| (base, format!(".{ext}")))
-    .unwrap_or((suggested_filename.as_str(), "".to_string()));
-
-  // WebView2 does not overwrite files but appends numbers
-  let mut counter = 1;
-  while download_destination.exists() {
-    download_destination.set_file_name(format!("{stem} ({counter}){ext}"));
-    counter += 1;
-  }
-
-  let expected = response.expectedContentLength();
-  let started = DownloadStarted {
-    id: next_download_id(),
-    url: url.clone(),
-    suggested_filename,
-    mime_type: response.MIMEType().map(|mime| mime.to_string()),
-    expected_size: (expected > 0).then_some(expected as u64),
-    user_initiated: user_initiated(download),
-  };
-  let id = started.id;
-
-  let Some(started_fn) = &this.ivars().started else {
-    #[cfg(feature = "tracing")]
-    tracing::warn!("WebView instance is dropped! This navigation handler shouldn't be called.");
-    (*completion_handler).call((null_mut(),));
-    return;
-  };
-
-  let allowed = started_fn.borrow_mut()(started, &mut download_destination);
-  if !allowed {
-    (*completion_handler).call((null_mut(),));
+  // A download taken up again is not a download being offered. Nothing is asked and no row is
+  // made: the one it is continuing is still on the list, under the name it was promised.
+  if let Some(destination) = claim_resumed(download) {
+    answer(completion_handler, &destination);
     return;
   }
+  unsafe {
+    let url = download_url(download, response);
+    let suggested_filename = suggested_filename.to_string();
+    let mut download_destination =
+      dirs::download_dir().unwrap_or_else(|| current_dir().unwrap_or_default());
 
-  LIVE.with_borrow_mut(|live| {
-    live.push(Live {
-      id,
-      download: download.retain(),
-      url,
-      destination: download_destination.clone(),
-    })
-  });
+    download_destination.push(&suggested_filename);
 
-  let path = NSString::from_str(&download_destination.display().to_string());
-  let ns_url = NSURL::fileURLWithPath_isDirectory(&path, false);
-  (*completion_handler).call((Retained::as_ptr(&ns_url),));
+    let (stem, ext) = suggested_filename
+      .split_once('.')
+      .map(|(base, ext)| (base, format!(".{ext}")))
+      .unwrap_or((suggested_filename.as_str(), "".to_string()));
+
+    // WebView2 does not overwrite files but appends numbers
+    let mut counter = 1;
+    while download_destination.exists() {
+      download_destination.set_file_name(format!("{stem} ({counter}){ext}"));
+      counter += 1;
+    }
+
+    let expected = response.expectedContentLength();
+    let started = DownloadStarted {
+      id: next_download_id(),
+      url: url.clone(),
+      suggested_filename,
+      mime_type: response.MIMEType().map(|mime| mime.to_string()),
+      expected_size: (expected > 0).then_some(expected as u64),
+      user_initiated: user_initiated(download),
+    };
+    let id = started.id;
+
+    let Some(started_fn) = &this.ivars().started else {
+      #[cfg(feature = "tracing")]
+      tracing::warn!("WebView instance is dropped! This navigation handler shouldn't be called.");
+      (*completion_handler).call((null_mut(),));
+      return;
+    };
+
+    let allowed = started_fn.borrow_mut()(started, &mut download_destination);
+    if !allowed {
+      (*completion_handler).call((null_mut(),));
+      return;
+    }
+
+    LIVE.with_borrow_mut(|live| {
+      live.push(Live {
+        id,
+        download: Some(download.retain()),
+        delegate: this.retain(),
+        webview: this.ivars().webview.load(),
+        url,
+        destination: download_destination.clone(),
+        resume: None,
+        resuming: false,
+      })
+    });
+
+    answer(completion_handler, &download_destination);
+  }
 }
 
 pub(crate) fn download_did_finish(this: &WryDownloadDelegate, download: &WKDownload) {
@@ -199,19 +354,40 @@ pub(crate) fn download_did_finish(this: &WryDownloadDelegate, download: &WKDownl
   }
 }
 
+/// A transfer that stopped without finishing, which is not always a transfer that is over.
+///
+/// WebKit hands back resume data whenever there is any, and it is the difference between a
+/// download that has failed and one that is waiting to be taken up again. The row is kept where
+/// there is some — [`resumable`] is how anybody asks — and the ending is reported either way, since
+/// what stopped stopped.
 pub(crate) fn download_did_fail(
   this: &WryDownloadDelegate,
   download: &WKDownload,
   error: &NSError,
-  _resume_data: &NSData,
+  resume_data: Option<&NSData>,
 ) {
   #[cfg(debug_assertions)]
   {
     let description = error.localizedDescription().to_string();
     eprintln!("Download failed with error: {description}");
   }
+  #[cfg(not(debug_assertions))]
+  let _ = error;
 
-  let Some((id, url, _)) = take(download) else {
+  let kept = resume_data.filter(|data| !data.is_empty());
+  let ended = LIVE.with_borrow_mut(|live| {
+    let at = live.iter().position(|one| matches(one, download))?;
+    let one = &mut live[at];
+    let ending = (one.id, one.url.clone());
+    one.download = None;
+    one.resuming = false;
+    one.resume = kept.map(|data| data.retain());
+    if one.resume.is_none() || one.webview.is_none() {
+      live.remove(at);
+    }
+    Some(ending)
+  });
+  let Some((id, url)) = ended else {
     return;
   };
   if let Some(completed_fn) = this.ivars().completed.clone() {
