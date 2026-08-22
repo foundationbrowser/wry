@@ -1497,9 +1497,20 @@ unsafe fn json_result(val: *mut AnyObject) -> String {
     .unwrap_or_default()
 }
 
+/// Where a webview is, or nowhere.
+///
+/// A webview that has never committed a document has no `URL` at all — a tab
+/// that has just been made, or one whose only navigation turned into a
+/// download. Unwrapping that took the whole application down for asking a
+/// perfectly reasonable question, so it answers with an empty string instead
+/// and leaves what to do about it to whoever asked.
 pub fn url_from_webview(webview: &WKWebView) -> Result<String> {
-  let url_obj = unsafe { webview.URL().unwrap() };
-  let absolute_url = url_obj.absoluteString().unwrap();
+  let Some(url_obj) = (unsafe { webview.URL() }) else {
+    return Ok(String::new());
+  };
+  let Some(absolute_url) = url_obj.absoluteString() else {
+    return Ok(String::new());
+  };
 
   let bytes = {
     let bytes: *const c_char = absolute_url.UTF8String();
