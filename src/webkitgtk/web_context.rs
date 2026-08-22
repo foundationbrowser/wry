@@ -4,7 +4,7 @@
 
 //! Unix platform extensions for [`WebContext`](super::WebContext).
 
-use crate::{Error, RequestAsyncResponder};
+use crate::{DownloadStarted, Error, RequestAsyncResponder};
 use gtk::glib::{self, MainContext, ObjectExt};
 use http::{header::CONTENT_TYPE, HeaderName, HeaderValue, Request, Response as HttpResponse};
 use soup::{MessageHeaders, MessageHeadersType};
@@ -117,8 +117,8 @@ pub trait WebContextExt {
 
   fn register_download_handler(
     &mut self,
-    download_started_callback: Option<Box<dyn FnMut(String, &mut PathBuf) -> bool>>,
-    download_completed_callback: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
+    download_started_callback: Option<Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool>>,
+    download_completed_callback: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
   );
 }
 
@@ -306,8 +306,8 @@ impl WebContextExt for super::WebContext {
 
   fn register_download_handler(
     &mut self,
-    download_started_handler: Option<Box<dyn FnMut(String, &mut PathBuf) -> bool>>,
-    download_completed_handler: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
+    download_started_handler: Option<Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool>>,
+    download_completed_handler: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
   ) {
     let context = &self.os.context;
 
@@ -315,6 +315,7 @@ impl WebContextExt for super::WebContext {
     let failed = Rc::new(RefCell::new(false));
 
     context.connect_download_started(move |_context, download| {
+      let id = crate::next_download_id();
       let download_started_handler = download_started_handler.clone();
       download.connect_decide_destination(move |download, suggested_filename| {
         if let Some(uri) = download.request().and_then(|req| req.uri()) {
@@ -352,7 +353,15 @@ impl WebContextExt for super::WebContext {
               counter += 1;
             }
 
-            if download_started_handler(uri, &mut download_destination) {
+            let started = DownloadStarted {
+              id,
+              url: uri,
+              suggested_filename: format!("{suggested_filename}{ext}"),
+              mime_type: None,
+              expected_size: None,
+              user_initiated: true,
+            };
+            if download_started_handler(started, &mut download_destination) {
               download.set_destination(&download_destination.to_string_lossy());
             } else {
               download.cancel();
@@ -378,6 +387,7 @@ impl WebContextExt for super::WebContext {
               let failed = *failed.borrow();
               let uri = uri.to_string();
               download_completed_handler(
+                id,
                 uri,
                 (!failed)
                   .then(|| download.destination().map(PathBuf::from))

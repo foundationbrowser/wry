@@ -10,11 +10,14 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{WKDownload, WKDownloadDelegate};
 
-use crate::wkwebview::download::{download_did_fail, download_did_finish, download_policy};
+use crate::{
+  wkwebview::download::{download_did_fail, download_did_finish, download_policy},
+  DownloadStarted,
+};
 
 pub struct WryDownloadDelegateIvars {
-  pub started: Option<RefCell<Box<dyn FnMut(String, &mut PathBuf) -> bool + 'static>>>,
-  pub completed: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
+  pub started: Option<RefCell<Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool + 'static>>>,
+  pub completed: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
 }
 
 define_class!(
@@ -51,8 +54,10 @@ define_class!(
 
 impl WryDownloadDelegate {
   pub fn new(
-    download_started_handler: Option<Box<dyn FnMut(String, &mut PathBuf) -> bool + 'static>>,
-    download_completed_handler: Option<Rc<dyn Fn(String, Option<PathBuf>, bool) + 'static>>,
+    download_started_handler: Option<
+      Box<dyn FnMut(DownloadStarted, &mut PathBuf) -> bool + 'static>,
+    >,
+    download_completed_handler: Option<Rc<dyn Fn(u64, String, Option<PathBuf>, bool) + 'static>>,
     mtm: MainThreadMarker,
   ) -> Retained<Self> {
     let delegate = mtm
