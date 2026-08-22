@@ -7,7 +7,8 @@ use std::{
 
 use objc2::{DeclaredClass, Message, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{
-  NSData, NSError, NSObjectProtocol, NSProgressReporting, NSString, NSURL, NSURLResponse,
+  NSData, NSError, NSHTTPURLResponse, NSObjectProtocol, NSProgressReporting, NSString, NSURL,
+  NSURLResponse,
 };
 use objc2_web_kit::{WKDownload, WKNavigationAction, WKNavigationResponse};
 
@@ -52,6 +53,12 @@ struct Live {
 
 thread_local! {
   static LIVE: RefCell<Vec<Live>> = const { RefCell::new(Vec::new()) };
+  /// Whether the download being offered *right now* could be taken up again if it stopped.
+  ///
+  /// One slot, because the question is synchronous: WebKit asks where to put a file, the handler
+  /// answers, and nothing else is being decided in between. The handler is the only caller and it
+  /// is called from inside the question, which is the one moment the response is in hand.
+  static OFFERED: RefCell<Option<(u64, bool)>> = const { RefCell::new(None) };
 }
 
 fn matches(live: &Live, download: &WKDownload) -> bool {
@@ -253,6 +260,39 @@ fn download_url(download: &WKDownload, response: &NSURLResponse) -> String {
   }
 }
 
+/// Whether a download that has not started yet could be paused and taken up again.
+///
+/// Asked of the response rather than of the download, because it is a fact about the server: a
+/// transfer resumes by asking for the rest of it, and a response that did not say how long it is
+/// or that it will serve a range cannot be asked. WebKit answers the same question by handing back
+/// no resume data — but only after the transfer has been cancelled, which is far too late to be
+/// deciding whether to offer somebody a Pause.
+pub fn download_can_resume(id: u64) -> bool {
+  OFFERED.with_borrow(|offered| offered.is_some_and(|(offered, can)| offered == id && can))
+}
+
+/// The conditions the platform documents for producing resume data: the rest of
+/// the file can be asked for, and there is something to check that what comes
+/// back is still the same file. A declared length is deliberately not among them
+/// — a chunked response can be resumed perfectly well; all it cannot do is say
+/// how far along it is.
+fn can_resume(response: &NSURLResponse) -> bool {
+  let Some(http) = response.downcast_ref::<NSHTTPURLResponse>() else {
+    return false;
+  };
+  let serves_ranges = header(http, "Accept-Ranges")
+    .is_some_and(|value| value.split(',').any(|unit| unit.trim() == "bytes"));
+  let vouches = header(http, "ETag").is_some() || header(http, "Last-Modified").is_some();
+  serves_ranges && vouches
+}
+
+fn header(response: &NSHTTPURLResponse, name: &str) -> Option<String> {
+  let field = NSString::from_str(name);
+  unsafe { response.valueForHTTPHeaderField(&field) }
+    .map(|value| value.to_string().to_ascii_lowercase())
+    .filter(|value| !value.is_empty())
+}
+
 /// Whether a gesture on the page started this.
 ///
 /// `isUserInitiated` arrived after `WKDownload` itself did, so it is asked for rather than assumed.
@@ -322,7 +362,9 @@ pub(crate) fn download_policy(
       return;
     };
 
+    OFFERED.with_borrow_mut(|offered| *offered = Some((id, can_resume(response))));
     let allowed = started_fn.borrow_mut()(started, &mut download_destination);
+    OFFERED.with_borrow_mut(|offered| *offered = None);
     if !allowed {
       (*completion_handler).call((null_mut(),));
       return;
