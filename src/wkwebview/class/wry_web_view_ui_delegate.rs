@@ -188,6 +188,22 @@ define_class!(
         match new_window_req_handler(
           url.to_string(),
           NewWindowFeatures {
+            is_popup: window_features.width().is_some()
+              || window_features.height().is_some()
+              || window_features.x().is_some()
+              || window_features.y().is_some()
+              || window_features
+                .menuBarVisibility()
+                .is_some_and(|visible| !visible.boolValue())
+              || window_features
+                .statusBarVisibility()
+                .is_some_and(|visible| !visible.boolValue())
+              || window_features
+                .toolbarsVisibility()
+                .is_some_and(|visible| !visible.boolValue())
+              || window_features
+                .allowsResizing()
+                .is_some_and(|allowed| !allowed.boolValue()),
             size: if let (Some(width), Some(height)) =
               unsafe { (window_features.width(), window_features.height()) }
             {

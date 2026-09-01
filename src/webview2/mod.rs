@@ -820,7 +820,22 @@ impl InnerWebView {
                   size.replace(dpi::LogicalSize::new(width as f64, height as f64));
                 }
 
+                let mut menu = true.into();
+                let mut status = true.into();
+                let mut toolbar = true.into();
+                let mut scrollbars = true.into();
+                let _ = f.ShouldDisplayMenuBar(&mut menu);
+                let _ = f.ShouldDisplayStatus(&mut status);
+                let _ = f.ShouldDisplayToolbar(&mut toolbar);
+                let _ = f.ShouldDisplayScrollBars(&mut scrollbars);
+
                 NewWindowFeatures {
+                  is_popup: has_position.as_bool()
+                    || has_size.as_bool()
+                    || !menu.as_bool()
+                    || !status.as_bool()
+                    || !toolbar.as_bool()
+                    || !scrollbars.as_bool(),
                   position,
                   size,
                   opener: NewWindowOpener {
@@ -830,6 +845,7 @@ impl InnerWebView {
                 }
               })
               .unwrap_or_else(|_| NewWindowFeatures {
+                is_popup: false,
                 position: None,
                 size: None,
                 opener: NewWindowOpener {
