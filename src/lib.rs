@@ -527,6 +527,8 @@ unsafe impl Sync for NewWindowOpener {}
 #[non_exhaustive]
 #[derive(Debug)]
 pub struct NewWindowFeatures {
+  /// Whether the requested browsing context asks for popup presentation.
+  pub is_popup: bool,
   /// Specifies the size of the content area
   /// as defined by the user's operating system where the new window will be generated.
   pub size: Option<dpi::LogicalSize<f64>>,

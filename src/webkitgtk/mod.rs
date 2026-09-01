@@ -494,6 +494,7 @@ impl InnerWebView {
         match new_window_req_handler(
           url.clone(),
           NewWindowFeatures {
+            is_popup: false,
             size: None,
             position: None,
             opener: NewWindowOpener {
