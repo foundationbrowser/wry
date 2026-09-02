@@ -652,6 +652,7 @@ impl InnerWebView {
       // Initialize scripts
       w.init(
 r#"Object.defineProperty(window, 'ipc', {
+  configurable: true,
   value: Object.freeze({postMessage: function(s) {window.webkit.messageHandlers.ipc.postMessage(s);}})
 });"#,
       true
