@@ -706,7 +706,7 @@ impl InnerWebView {
       if w.ipc_handler_delegate.is_some() {
         // Initialize scripts
         w.init(
-          r#"Object.defineProperty(window, 'ipc', { value: Object.freeze({ postMessage: function(s) { window.webkit.messageHandlers.ipc.postMessage(s) } }) });"#,
+          r#"Object.defineProperty(window, 'ipc', { configurable: true, value: Object.freeze({ postMessage: function(s) { window.webkit.messageHandlers.ipc.postMessage(s) } }) });"#,
           true,
         );
       }
