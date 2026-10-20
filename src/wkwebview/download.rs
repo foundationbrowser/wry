@@ -84,12 +84,10 @@ pub(crate) fn progress(id: u64) -> Option<(u64, Option<u64>)> {
   LIVE.with_borrow(|live| {
     let one = live.iter().find(|one| one.id == id)?;
     let download = one.download.as_ref()?;
-    unsafe {
-      let progress = download.progress();
-      let written = progress.completedUnitCount().max(0) as u64;
-      let total = progress.totalUnitCount();
-      Some((written, (total > 0).then_some(total as u64)))
-    }
+    let progress = download.progress();
+    let written = progress.completedUnitCount().max(0) as u64;
+    let total = progress.totalUnitCount();
+    Some((written, (total > 0).then_some(total as u64)))
   })
 }
 
@@ -288,7 +286,8 @@ fn can_resume(response: &NSURLResponse) -> bool {
 
 fn header(response: &NSHTTPURLResponse, name: &str) -> Option<String> {
   let field = NSString::from_str(name);
-  unsafe { response.valueForHTTPHeaderField(&field) }
+  response
+    .valueForHTTPHeaderField(&field)
     .map(|value| value.to_string().to_ascii_lowercase())
     .filter(|value| !value.is_empty())
 }
@@ -307,7 +306,7 @@ fn user_initiated(download: &WKDownload) -> bool {
 
 fn answer(completion_handler: &block2::Block<dyn Fn(*const NSURL)>, path: &Path) {
   let path = NSString::from_str(&path.display().to_string());
-  let ns_url = unsafe { NSURL::fileURLWithPath_isDirectory(&path, false) };
+  let ns_url = NSURL::fileURLWithPath_isDirectory(&path, false);
   (*completion_handler).call((Retained::as_ptr(&ns_url),));
 }
 
@@ -324,67 +323,65 @@ pub(crate) fn download_policy(
     answer(completion_handler, &destination);
     return;
   }
-  unsafe {
-    let url = download_url(download, response);
-    let suggested_filename = suggested_filename.to_string();
-    let mut download_destination =
-      dirs::download_dir().unwrap_or_else(|| current_dir().unwrap_or_default());
+  let url = download_url(download, response);
+  let suggested_filename = suggested_filename.to_string();
+  let mut download_destination =
+    dirs::download_dir().unwrap_or_else(|| current_dir().unwrap_or_default());
 
-    download_destination.push(&suggested_filename);
+  download_destination.push(&suggested_filename);
 
-    let (stem, ext) = suggested_filename
-      .split_once('.')
-      .map(|(base, ext)| (base, format!(".{ext}")))
-      .unwrap_or((suggested_filename.as_str(), "".to_string()));
+  let (stem, ext) = suggested_filename
+    .split_once('.')
+    .map(|(base, ext)| (base, format!(".{ext}")))
+    .unwrap_or((suggested_filename.as_str(), "".to_string()));
 
-    // WebView2 does not overwrite files but appends numbers
-    let mut counter = 1;
-    while download_destination.exists() {
-      download_destination.set_file_name(format!("{stem} ({counter}){ext}"));
-      counter += 1;
-    }
-
-    let expected = response.expectedContentLength();
-    let started = DownloadStarted {
-      id: next_download_id(),
-      url: url.clone(),
-      suggested_filename,
-      mime_type: response.MIMEType().map(|mime| mime.to_string()),
-      expected_size: (expected > 0).then_some(expected as u64),
-      user_initiated: user_initiated(download),
-    };
-    let id = started.id;
-
-    let Some(started_fn) = &this.ivars().started else {
-      #[cfg(feature = "tracing")]
-      tracing::warn!("WebView instance is dropped! This navigation handler shouldn't be called.");
-      (*completion_handler).call((null_mut(),));
-      return;
-    };
-
-    OFFERED.with_borrow_mut(|offered| *offered = Some((id, can_resume(response))));
-    let allowed = started_fn.borrow_mut()(started, &mut download_destination);
-    OFFERED.with_borrow_mut(|offered| *offered = None);
-    if !allowed {
-      (*completion_handler).call((null_mut(),));
-      return;
-    }
-
-    LIVE.with_borrow_mut(|live| {
-      live.push(Live {
-        id,
-        download: Some(download.retain()),
-        delegate: this.retain(),
-        webview: this.ivars().webview.load(),
-        url,
-        destination: download_destination.clone(),
-        resume: None,
-        resuming: false,
-      })
-    });
-
-    answer(completion_handler, &download_destination);
+  // WebView2 does not overwrite files but appends numbers
+  let mut counter = 1;
+  while download_destination.exists() {
+    download_destination.set_file_name(format!("{stem} ({counter}){ext}"));
+    counter += 1;
   }
+
+  let expected = response.expectedContentLength();
+  let started = DownloadStarted {
+    id: next_download_id(),
+    url: url.clone(),
+    suggested_filename,
+    mime_type: response.MIMEType().map(|mime| mime.to_string()),
+    expected_size: (expected > 0).then_some(expected as u64),
+    user_initiated: user_initiated(download),
+  };
+  let id = started.id;
+
+  let Some(started_fn) = &this.ivars().started else {
+    #[cfg(feature = "tracing")]
+    tracing::warn!("WebView instance is dropped! This navigation handler shouldn't be called.");
+    (*completion_handler).call((null_mut(),));
+    return;
+  };
+
+  OFFERED.with_borrow_mut(|offered| *offered = Some((id, can_resume(response))));
+  let allowed = started_fn.borrow_mut()(started, &mut download_destination);
+  OFFERED.with_borrow_mut(|offered| *offered = None);
+  if !allowed {
+    (*completion_handler).call((null_mut(),));
+    return;
+  }
+
+  LIVE.with_borrow_mut(|live| {
+    live.push(Live {
+      id,
+      download: Some(download.retain()),
+      delegate: this.retain(),
+      webview: this.ivars().webview.load(),
+      url,
+      destination: download_destination.clone(),
+      resume: None,
+      resuming: false,
+    })
+  });
+
+  answer(completion_handler, &download_destination);
 }
 
 pub(crate) fn download_did_finish(this: &WryDownloadDelegate, download: &WKDownload) {
